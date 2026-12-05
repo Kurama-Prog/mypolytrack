@@ -51,5 +51,13 @@ export const vertexLoop: TrackDef = {
   },
   scenery: { seed: 918273, style: 'ice', density: 210 },
   groundY: -8,
-  ambient: '#d5ecff'
+  ambient: '#d5ecff',
+  environment: {
+    sunElevation: 21,
+    sunAzimuth: 188,
+    haze: 0.32,
+    clouds: 0.3,
+    fogDensity: 0.0014,
+    exposure: 0.94
+  }
 };

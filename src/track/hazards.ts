@@ -82,6 +82,8 @@ function frameQuaternion(sample: { right: THREE.Vector3; up: THREE.Vector3; tang
 function box(w: number, h: number, d: number, material: THREE.Material, x = 0, y = 0, z = 0) {
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
   mesh.position.set(x, y, z);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
   return mesh;
 }
 
@@ -93,22 +95,32 @@ export function createHazards(
   const group = new THREE.Group();
   group.name = 'hazards';
 
-  const lipMaterial = new THREE.MeshLambertMaterial({
+  const lipMaterial = new THREE.MeshStandardMaterial({
     color: new THREE.Color(palette.accent),
     emissive: new THREE.Color(palette.accent),
-    emissiveIntensity: 0.35,
-    flatShading: true
+    emissiveIntensity: 1.6,
+    roughness: 0.35,
+    metalness: 0.5
   });
-  const hubMaterial = new THREE.MeshLambertMaterial({ color: 0x1a2433, flatShading: true });
-  const gateMaterial = new THREE.MeshLambertMaterial({
+  const hubMaterial = new THREE.MeshStandardMaterial({ color: 0x1a2433, roughness: 0.4, metalness: 0.8 });
+  const gateMaterial = new THREE.MeshStandardMaterial({
     color: new THREE.Color(palette.curbB),
     emissive: new THREE.Color(palette.accent),
-    emissiveIntensity: 0.14,
-    flatShading: true
+    emissiveIntensity: 0.25,
+    roughness: 0.45,
+    metalness: 0.55
   });
-  const slatMaterial = new THREE.MeshLambertMaterial({
-    color: new THREE.Color(palette.road),
-    flatShading: true,
+  const hazardStripe = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(palette.accent),
+    emissive: new THREE.Color(palette.accent),
+    emissiveIntensity: 0.9,
+    roughness: 0.4,
+    metalness: 0.4
+  });
+  const slatMaterial = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(palette.road).multiplyScalar(1.5),
+    roughness: 0.6,
+    metalness: 0.65,
     side: THREE.DoubleSide
   });
 
@@ -134,6 +146,8 @@ export function createHazards(
         panel.position.set((side * panelWidth) / 2, 0, 0);
         const slab = box(panelWidth - 0.3, 3.5, 0.55, gateMaterial, 0, 1.75, 0);
         panel.add(slab);
+        // Glowing warning band so the raised panel reads from a distance.
+        panel.add(box(panelWidth - 0.28, 0.2, 0.6, hazardStripe, 0, 2.55, 0));
         panel.add(box(0.5, 0.28, 0.7, hubMaterial, 0, 3.4, 0));
         pivot.add(panel);
         panels.push(panel);

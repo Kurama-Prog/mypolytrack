@@ -45,5 +45,13 @@ export const sunsetValley: TrackDef = {
   },
   scenery: { seed: 20240517, style: 'valley', density: 190 },
   groundY: -2,
-  ambient: '#ffe6c2'
+  ambient: '#ffe6c2',
+  environment: {
+    sunElevation: 9,
+    sunAzimuth: 214,
+    haze: 0.45,
+    clouds: 0.55,
+    fogDensity: 0.0011,
+    exposure: 1.05
+  }
 };

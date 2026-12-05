@@ -83,5 +83,13 @@ export const oceanBridge: TrackDef = {
   },
   scenery: { seed: 447193, style: 'ocean', density: 260 },
   groundY: -46,
-  ambient: '#c3ecff'
+  ambient: '#c3ecff',
+  environment: {
+    sunElevation: 34,
+    sunAzimuth: 162,
+    haze: 0.24,
+    clouds: 0.42,
+    fogDensity: 0.0009,
+    exposure: 1
+  }
 };

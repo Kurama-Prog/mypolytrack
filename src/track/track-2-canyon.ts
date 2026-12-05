@@ -52,5 +52,13 @@ export const neonCanyon: TrackDef = {
   },
   scenery: { seed: 771209, style: 'canyon', density: 200 },
   groundY: -34,
-  ambient: '#c07a8e'
+  ambient: '#c07a8e',
+  environment: {
+    sunElevation: 4,
+    sunAzimuth: 248,
+    haze: 0.5,
+    clouds: 0.35,
+    fogDensity: 0.0013,
+    exposure: 1.32
+  }
 };

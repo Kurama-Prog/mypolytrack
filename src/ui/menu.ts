@@ -128,7 +128,7 @@ export class Menu {
           <div class="brand-mark"></div>
           <div class="brand-text">
             <h1>MYPOLY<span>TRACK</span></h1>
-            <p>LOW-POLY TIME TRIAL</p>
+            <p>TIME TRIAL RACING</p>
           </div>
         </div>
         <div class="menu-top-actions">
@@ -147,8 +147,8 @@ export class Menu {
           <span class="eyebrow"><i></i> SELECT A CIRCUIT</span>
           <h2>CHASE THE<br /><em>PERFECT LINE.</em></h2>
           <p class="lede">
-            Four handcrafted low-poly circuits. Find grip, cut the apex and shave
-            milliseconds off your best run. Every thousandth counts.
+            Four handcrafted circuits rendered by a fully procedural engine. Find grip,
+            cut the apex and shave milliseconds off your best run. Every thousandth counts.
           </p>
         </div>
         <div class="track-grid" data-grid></div>

@@ -48,6 +48,33 @@ export interface SceneryConfig {
   density: number;
 }
 
+/** Per-circuit atmosphere used by the render pipeline. */
+export interface TrackEnvironment {
+  /** Sun elevation above the horizon in degrees. */
+  sunElevation: number;
+  /** Sun azimuth in degrees, measured from +X towards +Z. */
+  sunAzimuth: number;
+  /** 0..1 — how much the horizon hazes over. */
+  haze: number;
+  /** 0..1 cloud cover. */
+  clouds: number;
+  /** Exponential fog density. */
+  fogDensity: number;
+  /** Tone-mapping exposure multiplier. */
+  exposure: number;
+  /** Moonlit night sky with stars. */
+  night?: boolean;
+}
+
+export const DEFAULT_ENVIRONMENT: TrackEnvironment = {
+  sunElevation: 32,
+  sunAzimuth: 205,
+  haze: 0.35,
+  clouds: 0.45,
+  fogDensity: 0.0011,
+  exposure: 1
+};
+
 export type HazardKind = 'gate' | 'collapse';
 
 interface HazardBase {
@@ -91,6 +118,8 @@ export interface TrackDef {
   scenery: SceneryConfig;
   groundY: number;
   ambient: string;
+  /** Optional atmosphere overrides for the render pipeline. */
+  environment?: TrackEnvironment;
 }
 
 export interface CenterlineSample {

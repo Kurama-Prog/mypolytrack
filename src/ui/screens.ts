@@ -2,6 +2,7 @@ import type { TuningStore } from '../physics/tuning';
 import type { AudioStore } from '../audio/settings';
 import type { ScoreEntry } from '../storage/storage';
 import type { Difficulty } from '../track/types';
+import { QUALITY_ORDER, type QualityTier } from '../gfx/quality';
 import { AudioPanel } from './audio-panel';
 import { difficultyClass, escapeHtml, formatTime, qs } from './dom';
 import { TuningPanel } from './tuning';
@@ -19,12 +20,18 @@ function screen(className: string): HTMLElement {
 export class SettingsScreen {
   readonly root: HTMLElement;
   private readonly panel: TuningPanel;
+  private readonly markTier: (tier: QualityTier) => void;
 
   constructor(
     parent: HTMLElement,
     tuning: TuningStore,
     audio: AudioStore,
-    handlers: { onClose: () => void; onClear: () => void }
+    handlers: {
+      onClose: () => void;
+      onClear: () => void;
+      onQuality: (tier: QualityTier) => void;
+      quality: QualityTier;
+    }
   ) {
     this.root = screen('screen--modal');
     this.root.innerHTML = `
@@ -41,6 +48,19 @@ export class SettingsScreen {
             <div data-tune></div>
           </div>
           <div class="settings-col">
+            <div class="modal-section">
+              <div class="modal-section-head"><h3>GRAPHICS</h3></div>
+              <div class="quality-seg" data-quality>
+                ${QUALITY_ORDER.map(
+                  (tier) =>
+                    `<button type="button" data-tier="${tier}">${tier.toUpperCase()}</button>`
+                ).join('')}
+              </div>
+              <p class="modal-sub">
+                HIGH runs the full pipeline — 4K sun shadows, ambient occlusion, bloom,
+                motion blur and SMAA. Drop to MEDIUM or LOW on integrated graphics.
+              </p>
+            </div>
             <div class="modal-section">
               <div data-audio></div>
               <p class="modal-sub">
@@ -71,6 +91,24 @@ export class SettingsScreen {
     qs('[data-tune]', this.root).appendChild(this.panel.root);
     qs('[data-audio]', this.root).appendChild(new AudioPanel(audio, { compact: true }).root);
 
+    const tierButtons = Array.from(
+      this.root.querySelectorAll<HTMLButtonElement>('[data-tier]')
+    );
+    const markTier = (tier: QualityTier) => {
+      for (const button of tierButtons) {
+        button.classList.toggle('is-active', button.dataset.tier === tier);
+      }
+    };
+    markTier(handlers.quality);
+    for (const button of tierButtons) {
+      button.addEventListener('click', () => {
+        const tier = button.dataset.tier as QualityTier;
+        markTier(tier);
+        handlers.onQuality(tier);
+      });
+    }
+    this.markTier = markTier;
+
     qs<HTMLButtonElement>('[data-close]', this.root).addEventListener('click', handlers.onClose);
     qs<HTMLButtonElement>('[data-done]', this.root).addEventListener('click', handlers.onClose);
     qs<HTMLButtonElement>('[data-clear]', this.root).addEventListener('click', () => {
@@ -81,6 +119,11 @@ export class SettingsScreen {
         button.textContent = 'CLEAR ALL TIMES & GHOSTS';
       }, 1800);
     });
+  }
+
+  /** Reflect a quality tier changed elsewhere (for example from the console). */
+  setQuality(tier: QualityTier) {
+    this.markTier(tier);
   }
 
   open() {

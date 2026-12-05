@@ -1,143 +1,140 @@
 import * as THREE from 'three';
-import type { TrackPalette } from '../track/types';
+import type { TrackEnvironment, TrackPalette } from '../track/types';
+import { DEFAULT_ENVIRONMENT } from '../track/types';
+import { ProceduralSky } from '../gfx/sky';
+import { SunLighting, sunDirection } from '../gfx/lighting';
+import { RenderPipeline } from '../gfx/pipeline';
+import { gfx, setGfxQuality } from '../gfx/context';
+import { QUALITY, type QualitySettings, type QualityTier } from '../gfx/quality';
 
 /**
- * Tablets report a device pixel ratio of 2–3; capping lower keeps the fill-rate
- * affordable on iPad GPUs with almost no visible difference at arm's length.
+ * Owns the WebGL context and the whole frame pipeline:
+ *
+ *   procedural sky → PMREM environment → sun + follow shadow → HDR composer
+ *
+ * The public surface stays close to the old renderer (scene / camera /
+ * applyPalette / resize / render) so the game code barely changes.
  */
-const MAX_PIXEL_RATIO =
-  typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches ? 1.6 : 2;
-
-const SKY_VERTEX = /* glsl */ `
-  varying vec3 vDir;
-  void main() {
-    vDir = position;
-    vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-    gl_Position = projectionMatrix * mvPosition;
-  }
-`;
-
-const SKY_FRAGMENT = /* glsl */ `
-  uniform vec3 uTop;
-  uniform vec3 uBottom;
-  uniform vec3 uSun;
-  uniform vec3 uSunDir;
-  varying vec3 vDir;
-
-  void main() {
-    vec3 dir = normalize(vDir);
-    float h = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
-    float t = smoothstep(0.3, 0.8, h);
-    vec3 col = mix(uBottom, uTop, t);
-
-    float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-    col += uSun * pow(sunDot, 260.0) * 1.5;
-    col += uSun * pow(sunDot, 6.0) * 0.16;
-
-    // subtle banding break for a flat low-poly look
-    col += (fract(sin(dot(dir.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.012;
-
-    gl_FragColor = vec4(col, 1.0);
-    #include <colorspace_fragment>
-  }
-`;
-
 export class SceneRenderer {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene: THREE.Scene;
   readonly camera: THREE.PerspectiveCamera;
+  readonly sky: ProceduralSky;
+  readonly sun: SunLighting;
+  readonly pipeline: RenderPipeline;
 
-  private readonly skyMaterial: THREE.ShaderMaterial;
-  private readonly hemisphere: THREE.HemisphereLight;
-  private readonly ambient: THREE.AmbientLight;
-  private readonly keyLight: THREE.DirectionalLight;
-  private readonly rimLight: THREE.DirectionalLight;
+  private time = 0;
+  private readonly focus = new THREE.Vector3();
+  private readonly tmpSize = new THREE.Vector2();
+  private quality: QualitySettings;
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, quality: QualitySettings = QUALITY.high) {
+    this.quality = quality;
+    gfx.anisotropy = 8;
+    setGfxQuality(quality);
+
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: true,
+      // The composer renders into its own targets; SMAA does the anti-aliasing.
+      antialias: false,
       powerPreference: 'high-performance'
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO));
+    gfx.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.NoToneMapping;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.setClearColor(0x0b1421, 1);
 
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.Fog(0xffffff, 320, 1900);
+    this.scene.fog = new THREE.FogExp2(0xffffff, 0.0011);
 
     this.camera = new THREE.PerspectiveCamera(64, 1, 0.3, 5200);
     this.camera.position.set(0, 12, 26);
 
-    this.skyMaterial = new THREE.ShaderMaterial({
-      vertexShader: SKY_VERTEX,
-      fragmentShader: SKY_FRAGMENT,
-      uniforms: {
-        uTop: { value: new THREE.Color('#2a7fd0') },
-        uBottom: { value: new THREE.Color('#ffd7a3') },
-        uSun: { value: new THREE.Color('#fff1cf') },
-        uSunDir: { value: new THREE.Vector3(-0.42, 0.34, 0.84).normalize() }
-      },
-      side: THREE.BackSide,
-      depthWrite: false,
-      depthTest: false,
-      fog: false
-    });
+    this.sky = new ProceduralSky();
+    this.scene.add(this.sky.mesh);
 
-    const sky = new THREE.Mesh(new THREE.SphereGeometry(4200, 24, 16), this.skyMaterial);
-    sky.frustumCulled = false;
-    sky.renderOrder = -1000;
-    this.scene.add(sky);
+    this.sun = new SunLighting(this.scene);
+    this.sun.configure(quality);
 
-    this.hemisphere = new THREE.HemisphereLight(0xbfd8ff, 0x4a5a3a, 0.78);
-    this.scene.add(this.hemisphere);
-
-    // Keeps back faces (loop undersides, road skirts) from going pitch black.
-    this.ambient = new THREE.AmbientLight(0xffffff, 0.42);
-    this.scene.add(this.ambient);
-
-    this.keyLight = new THREE.DirectionalLight(0xfff4e0, 1.55);
-    this.keyLight.position.set(-260, 320, 420);
-    this.scene.add(this.keyLight);
-
-    this.rimLight = new THREE.DirectionalLight(0x8fd4ff, 0.45);
-    this.rimLight.position.set(320, 180, -420);
-    this.scene.add(this.rimLight);
+    this.pipeline = new RenderPipeline(this.renderer, this.scene, this.camera, quality);
 
     this.resize();
   }
 
-  applyPalette(palette: TrackPalette, ambient: string) {
-    const uniforms = this.skyMaterial.uniforms;
-    (uniforms.uTop.value as THREE.Color).set(palette.skyTop);
-    (uniforms.uBottom.value as THREE.Color).set(palette.skyBottom);
-    (uniforms.uSun.value as THREE.Color).set(palette.sun);
+  get settings(): QualitySettings {
+    return this.quality;
+  }
 
-    const fog = this.scene.fog as THREE.Fog;
+  /** Height of the buffer the scene is actually rendered into, in pixels. */
+  get pixelHeight(): number {
+    return this.renderer.getDrawingBufferSize(this.tmpSize).y * this.quality.renderScale;
+  }
+
+  setQuality(tier: QualityTier) {
+    const quality = QUALITY[tier];
+    if (quality === this.quality) return;
+    this.quality = quality;
+    setGfxQuality(quality);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality.pixelRatio));
+    this.sun.configure(quality);
+    this.pipeline.setQuality(quality);
+    this.resize();
+  }
+
+  applyPalette(palette: TrackPalette, ambient: string, environment: TrackEnvironment = DEFAULT_ENVIRONMENT) {
+    const direction = sunDirection(environment.sunElevation, environment.sunAzimuth);
+    const night = environment.night === true;
+
+    this.sky.setOptions({
+      top: palette.skyTop,
+      bottom: palette.skyBottom,
+      ground: palette.ground,
+      sun: palette.sun,
+      sunDirection: direction,
+      haze: environment.haze,
+      clouds: environment.clouds,
+      night
+    });
+
+    // Image based lighting straight from the sky we just configured.
+    this.scene.environment = this.sky.bakeEnvironment(this.renderer);
+    this.scene.environmentIntensity = night ? 0.55 : 1.0;
+
+    const fog = this.scene.fog as THREE.FogExp2;
     fog.color.set(palette.fog);
-    fog.near = 340;
-    fog.far = 2450;
+    fog.density = environment.fogDensity;
 
-    this.hemisphere.color.set(ambient);
-    this.hemisphere.groundColor.set(palette.ground);
-    this.hemisphere.intensity = 0.78;
-    this.ambient.color.set(palette.fog);
+    this.sun.setSun(direction, new THREE.Color(palette.sun), night ? 1.4 : 3.4);
+    this.renderer.toneMappingExposure = environment.exposure;
 
-    this.keyLight.color.set(palette.sun);
-    this.rimLight.color.set(palette.accent);
+    // `ambient` is kept for the low-poly fallback materials that still exist.
+    this.scene.userData.ambient = ambient;
+  }
+
+  /** Per-frame inputs: where the shadow frustum should sit and how fast we go. */
+  setFrame(focus: THREE.Vector3, speedNormalised: number, boosting: boolean) {
+    this.focus.copy(focus);
+    this.pipeline.setSpeed(speedNormalised, boosting);
   }
 
   resize() {
     const width = window.innerWidth;
     const height = window.innerHeight;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.quality.pixelRatio));
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / Math.max(1, height);
     this.camera.updateProjectionMatrix();
+    this.pipeline.resize(width, height);
   }
 
-  render() {
-    this.renderer.render(this.scene, this.camera);
+  render(dt = 0) {
+    this.time += dt;
+    this.sky.update(this.time);
+    this.sun.follow(this.focus);
+    this.pipeline.render();
   }
 }

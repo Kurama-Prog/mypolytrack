@@ -1,9 +1,11 @@
 import { DEFAULT_TUNING, sanitizeTuning, type TuningParams } from '../physics/tuning';
+import { isQualityTier, type QualityTier } from '../gfx/quality';
 
 const PREFIX = 'mypolytrack.v1';
 
 const KEYS = {
   settings: `${PREFIX}.settings`,
+  quality: `${PREFIX}.quality`,
   scores: (trackId: string) => `${PREFIX}.scores.${trackId}`,
   ghost: (trackId: string) => `${PREFIX}.ghost.${trackId}`
 };
@@ -51,6 +53,15 @@ export function loadSettings(): TuningParams {
 
 export function saveSettings(params: TuningParams): void {
   write(KEYS.settings, sanitizeTuning(params));
+}
+
+export function loadQuality(): QualityTier {
+  const raw = read<unknown>(KEYS.quality);
+  return isQualityTier(raw) ? raw : 'high';
+}
+
+export function saveQuality(tier: QualityTier): void {
+  write(KEYS.quality, tier);
 }
 
 export function loadScores(trackId: string): ScoreEntry[] {

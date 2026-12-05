@@ -16,6 +16,10 @@ export interface CameraTarget {
   position: THREE.Vector3;
   quaternion: THREE.Quaternion;
   speed: number;
+  /** Signed speed along the heading; lets the rig cancel its own lag. */
+  forwardSpeed?: number;
+  /** Boost pad active — widens the lens and adds a little shake. */
+  boosting?: boolean;
 }
 
 /** Analytic terrain sampler used to keep the chase camera out of the ground. */
@@ -37,6 +41,8 @@ export class CameraRig {
   private initialised = false;
   private lift = 0;
   private pull = 1;
+  private time = 0;
+  private boost = 0;
 
   /** True when nothing on the way from the look target to the eye blocks it. */
   private sightClear(ground: GroundProbe, lift: number, pull: number): boolean {
@@ -131,6 +137,10 @@ export class CameraRig {
       const posLerp = 1 - Math.exp(-dt * 9);
       const lookLerp = 1 - Math.exp(-dt * 12);
       const upLerp = 1 - Math.exp(-dt * 6);
+      // Carry the rig along with the car first, so the exponential smoothing
+      // only has to absorb the residual instead of trailing by v / rate.
+      camera.position.addScaledVector(this.forward, (target.forwardSpeed ?? 0) * dt);
+      this.smoothLook.addScaledVector(this.forward, (target.forwardSpeed ?? 0) * dt);
       camera.position.lerp(this.desired, posLerp);
       this.smoothLook.lerp(this.look, lookLerp);
       this.smoothUp.lerp(this.tmp, upLerp).normalize();
@@ -139,7 +149,19 @@ export class CameraRig {
     camera.up.copy(this.smoothUp);
     camera.lookAt(this.smoothLook);
 
-    const targetFov = 62 + speedFactor * 12;
+    // Speed shake: a low-amplitude rumble that grows with speed and kicks up
+    // while a boost pad is firing. Applied after the smoothing so it never
+    // feeds back into the rig state.
+    this.time += dt;
+    this.boost += ((target.boosting ? 1 : 0) - this.boost) * (snap ? 1 : 1 - Math.exp(-dt * 5));
+    const rumble = snap ? 0 : speedFactor * speedFactor * 0.035 + this.boost * 0.05;
+    if (rumble > 0.0005) {
+      camera.position.x += Math.sin(this.time * 43.1) * rumble;
+      camera.position.y += Math.sin(this.time * 57.7 + 1.3) * rumble;
+      camera.position.z += Math.sin(this.time * 37.3 + 2.1) * rumble;
+    }
+
+    const targetFov = 62 + speedFactor * 12 + this.boost * 7;
     camera.fov += (targetFov - camera.fov) * (snap ? 1 : 1 - Math.exp(-dt * 4));
     camera.updateProjectionMatrix();
   }

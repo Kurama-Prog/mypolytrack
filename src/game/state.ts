@@ -8,18 +8,22 @@ import { TRACKS } from '../track';
 import { buildTrack, type BuiltTrack } from '../track/builder';
 import { makeGroundProbe } from '../track/scenery';
 import { createCarModel } from './car-model';
+import { CarEffects } from './effects';
 import { RaceSession, type RaceResult } from './race';
 import { GhostPlayer } from './ghost';
 import {
   bestTime,
   clearAllProgress,
   loadGhost,
+  loadQuality,
   loadSettings,
   saveGhost,
+  saveQuality,
   saveSettings,
   submitScore,
   type GhostRecord
 } from '../storage/storage';
+import { QUALITY, type QualityTier } from '../gfx/quality';
 import { Menu } from '../ui/menu';
 import { Hud } from '../ui/hud';
 import { PauseScreen, ResultsScreen, SettingsScreen } from '../ui/screens';
@@ -49,6 +53,7 @@ export class Game {
 
   private readonly carModel = createCarModel({ bodyColor: 0xff5a3c, accentColor: 0xffc93c });
   private readonly ghostModel = createCarModel({ ghost: true });
+  private readonly effects: CarEffects;
   private readonly tracks = new Map<number, BuiltTrack>();
 
   private state: GameState = 'boot';
@@ -67,7 +72,7 @@ export class Game {
   private readonly tmpQuat = new THREE.Quaternion();
 
   constructor(canvas: HTMLCanvasElement, uiHost: HTMLElement) {
-    this.renderer = new SceneRenderer(canvas);
+    this.renderer = new SceneRenderer(canvas, QUALITY[loadQuality()]);
     this.tuning = new TuningStore(loadSettings());
     this.audioStore = new AudioStore(loadAudioSettings());
     this.audio = new AudioSystem(this.audioStore);
@@ -76,6 +81,10 @@ export class Game {
     this.renderer.scene.add(this.ghostModel.group);
     this.carModel.group.visible = false;
     this.ghostModel.group.visible = false;
+    this.effects = new CarEffects(
+      this.renderer.scene,
+      Math.round(520 * this.renderer.settings.particles)
+    );
 
     this.menu = new Menu({
       host: uiHost,
@@ -90,7 +99,9 @@ export class Game {
 
     this.settings = new SettingsScreen(uiHost, this.tuning, this.audioStore, {
       onClose: () => this.settings.close(),
-      onClear: () => this.clearProgress()
+      onClear: () => this.clearProgress(),
+      onQuality: (tier) => this.setQuality(tier),
+      quality: this.quality
     });
 
     this.pause = new PauseScreen(uiHost, this.tuning, this.audioStore, {
@@ -177,7 +188,7 @@ export class Game {
     if (this.sceneTrack) this.renderer.scene.remove(this.sceneTrack);
     this.sceneTrack = track.group;
     this.renderer.scene.add(track.group);
-    this.renderer.applyPalette(track.def.palette, track.def.ambient);
+    this.renderer.applyPalette(track.def.palette, track.def.ambient, track.def.environment);
     if (snapCamera) {
       this.orbitAngle = 0.9;
       this.cameraRig.reset();
@@ -192,8 +203,18 @@ export class Game {
     this.audio.setTrack(TRACKS[index].id);
   }
 
-  private showMenu() {
-    this.state = 'menu';
+  /** Switch the render quality tier and remember it. */
+  setQuality(tier: QualityTier) {
+    this.renderer.setQuality(tier);
+    this.settings.setQuality(tier);
+    saveQuality(tier);
+  }
+
+  get quality(): QualityTier {
+    return this.renderer.settings.tier;
+  }
+
+  private showMenu() {    this.state = 'menu';
     this.session = null;
     this.hud.hide();
     this.pause.close();
@@ -201,6 +222,7 @@ export class Game {
     this.settings.close();
     this.carModel.group.visible = false;
     this.ghostModel.group.visible = false;
+    this.effects.clear();
     this.touch.hide();
     this.menu.show();
     this.menu.refreshBests();
@@ -402,22 +424,35 @@ export class Game {
       const track = this.tracks.get(this.trackIndex);
       if (track) {
         this.orbitAngle += dt * 0.1;
-        this.cameraRig.orbit(this.renderer.camera, this.heroPoint(track), 47, this.orbitAngle, dt);
+        const hero = this.heroPoint(track);
+        this.cameraRig.orbit(this.renderer.camera, hero, 47, this.orbitAngle, dt);
         // Keep the machinery ticking so a menu preview shows the rhythm.
         track.hazards?.advance(dt);
+        track.update(dt);
+        this.renderer.setFrame(hero, 0, false);
       }
     } else if (this.session) {
       this.syncVisuals(dt, this.input.drive.steer);
+      this.session.track.update(dt);
       this.cameraRig.follow(
         this.renderer.camera,
         {
           position: this.session.car.pos,
           quaternion: this.session.car.quat,
-          speed: this.session.car.speed
+          speed: this.session.car.speed,
+          forwardSpeed: this.session.car.grounded ? this.session.car.v : this.session.car.speed,
+          boosting: this.session.car.boosting
         },
         dt,
         false,
         this.groundProbe
+      );
+      this.effects.update(
+        this.state === 'race' ? dt : 0,
+        this.session.car,
+        this.input.drive,
+        this.renderer.camera,
+        this.renderer.pixelHeight
       );
       this.updateGhost();
       this.audio.updateCar({
@@ -439,9 +474,15 @@ export class Game {
           this.session.track.checkpoints.length
         );
       }
+
+      this.renderer.setFrame(
+        this.session.car.pos,
+        Math.min(1, this.session.car.speed / 56),
+        this.session.car.boosting
+      );
     }
 
-    this.renderer.render();
+    this.renderer.render(dt);
   }
 
   private heroPoint(track: BuiltTrack): THREE.Vector3 {
@@ -454,6 +495,7 @@ export class Game {
     const car = this.session.car;
     this.carModel.group.position.copy(car.pos);
     this.carModel.group.quaternion.copy(car.quat);
+    this.carModel.setBoost(car.boosting);
     this.carModel.update(car.grounded ? Math.abs(car.v) : car.speed, steer, dt);
   }
 
