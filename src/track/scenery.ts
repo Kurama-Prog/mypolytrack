@@ -164,7 +164,10 @@ function boulderGeometry(seed: number, detail: number, amount: number): THREE.Bu
 
 /** Conifer tier: a cone with a slightly ragged skirt. */
 function tierGeometry(radius: number, height: number, segments: number, seed: number): THREE.BufferGeometry {
-  const geo = new THREE.ConeGeometry(radius, height, segments, 2, true);
+  // A CylinderGeometry with a tiny top radius, not a ConeGeometry: three r169
+  // only emits one triangle per quad when radiusTop is 0, which leaves a hole in
+  // every row of a multi-segment cone.
+  const geo = new THREE.CylinderGeometry(radius * 0.02, radius, height, segments, 2, true);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < pos.count; i++) {
     scratch.fromBufferAttribute(pos, i);
@@ -436,14 +439,17 @@ export function createScenery(
     const x = bounds.center.x + Math.cos(angle) * distance;
     const z = bounds.center.z + Math.sin(angle) * distance;
 
-    const cone = new THREE.ConeGeometry(peakRadius, height, 16, 8);
+    // CylinderGeometry with a needle-thin top rather than ConeGeometry — see
+    // tierGeometry for why.
+    const cone = new THREE.CylinderGeometry(peakRadius * 0.004, peakRadius, height, 28, 14, true);
     cone.translate(0, height / 2, 0);
     const pos = cone.attributes.position as THREE.BufferAttribute;
     for (let v = 0; v < pos.count; v++) {
       scratch.fromBufferAttribute(pos, v);
       const t = scratch.y / height;
-      // Keep the summit where it is and roughen the flanks.
-      const wobble = 1 + bump(scratch.clone().multiplyScalar(0.012), i * 1.3) * 0.22 * (1 - t * 0.6);
+      // Keep the summit where it is and roughen the flanks. The wavelength is
+      // several vertices long so the mesh stays smooth instead of faceting.
+      const wobble = 1 + bump(scratch.clone().multiplyScalar(0.005), i * 1.3) * 0.2 * (1 - t * 0.5);
       pos.setXYZ(v, scratch.x * wobble, scratch.y, scratch.z * wobble);
     }
     cone.computeVertexNormals();
