@@ -35,6 +35,8 @@ export interface CarState {
   airTime: number;
   boosting: boolean;
   landed: boolean;
+  /** 0..1 — how hard the last touchdown hit, for dust, shake and sound. */
+  impact: number;
 }
 
 const basisMatrix = new THREE.Matrix4();
@@ -80,7 +82,8 @@ export function createCar(track: BuiltTrack, startS = 6): CarState {
     speed: 0,
     airTime: 0,
     boosting: false,
-    landed: false
+    landed: false,
+    impact: 0
   };
   orientCar(car.quat, frame.tangent, frame.up);
   return car;
@@ -100,6 +103,7 @@ export function resetCar(car: CarState, track: BuiltTrack, s: number) {
   car.airTime = 0;
   car.boosting = false;
   car.landed = false;
+  car.impact = 0;
   orientCar(car.quat, frame.tangent, frame.up);
 }
 
@@ -123,6 +127,7 @@ export function stepCar(
 ) {
   car.landed = false;
   car.boosting = false;
+  car.impact = 0;
 
   if (car.grounded) stepGrounded(car, input, track, tuning, dt);
   else stepAirborne(car, input, track, tuning, dt);
@@ -265,6 +270,8 @@ function stepAirborne(
   // Touchdown
   const vt = car.vel.dot(hit.tangent);
   const vn = car.vel.dot(hit.right);
+  // How hard the car came down on the surface, normalised for the effects.
+  car.impact = clamp(-surfaceUpVelocity / 13, 0.05, 1);
   car.s = clamp(hit.s, 0, track.totalLength - 0.5);
   car.n = clamp(hit.n, -hit.halfWidth + 0.4, hit.halfWidth - 0.4);
   car.v = clamp(vt, -REVERSE_MAX, MAX_SPEED * 1.3);

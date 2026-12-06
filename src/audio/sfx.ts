@@ -8,6 +8,8 @@ export type SfxEvent =
   | 'land'
   | 'finish'
   | 'hazard'
+  | 'crash'
+  | 'splash'
   | 'respawn'
   | 'click'
   | 'ignition'
@@ -106,6 +108,20 @@ export class Sfx {
         this.noiseBurst(0.22, { gain: 0.17, freq: 2400, to: 380, q: 1.3 });
         this.tone(152, 0.34, { type: 'square', gain: 0.12, to: 56, filter: 1100 });
         this.tone(430, 0.15, { type: 'triangle', gain: 0.075, to: 176, delay: 0.01, filter: 2600 });
+        break;
+
+      case 'crash':
+        // Heavy, dull thud with debris on top.
+        this.tone(88, 0.42, { type: 'sine', gain: 0.26, to: 34, attack: 0.003 });
+        this.noiseBurst(0.34, { gain: 0.2, freq: 900, to: 160, q: 0.6, type: 'lowpass' });
+        this.noiseBurst(0.5, { gain: 0.07, freq: 3200, to: 900, q: 1.6, delay: 0.05 });
+        break;
+
+      case 'splash':
+        // Water: a soft plunge, then a bright wash that settles.
+        this.tone(132, 0.3, { type: 'sine', gain: 0.16, to: 52, attack: 0.006 });
+        this.noiseBurst(0.95, { gain: 0.2, freq: 420, to: 2600, q: 0.5, attack: 0.03 });
+        this.noiseBurst(1.3, { gain: 0.1, freq: 5200, to: 1500, q: 0.9, delay: 0.08, attack: 0.05 });
         break;
 
       case 'respawn':

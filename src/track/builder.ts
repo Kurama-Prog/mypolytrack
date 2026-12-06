@@ -47,6 +47,8 @@ export interface BuiltTrack {
   center: THREE.Vector3;
   radius: number;
   hazards: HazardField | null;
+  /** Sea level when the circuit floats above water, otherwise null. */
+  waterY: number | null;
   /** False while a collapsible deck under `s` is folded open. */
   surfaceSolidAt(s: number): boolean;
   /** Per-frame animation for animated surfaces (sea swell, light strips). */
@@ -271,7 +273,8 @@ export function buildCenterline(def: TrackDef): CenterlineSample[] {
     curvature: 0,
     solid: true,
     boost: false,
-    rails: false
+    rails: false,
+    loop: false
   });
 
   const commit = (tangent: THREE.Vector3, right: THREE.Vector3, up: THREE.Vector3) => {
@@ -290,7 +293,8 @@ export function buildCenterline(def: TrackDef): CenterlineSample[] {
       curvature,
       solid,
       boost,
-      rails
+      rails,
+      loop: false
     });
   };
 
@@ -444,7 +448,8 @@ export function buildCenterline(def: TrackDef): CenterlineSample[] {
           curvature: 0,
           solid: true,
           boost: false,
-          rails
+          rails,
+          loop: true
         });
       }
       continue;
@@ -1236,8 +1241,9 @@ export function buildTrack(def: TrackDef): BuiltTrack {
   const hazards = def.hazards && def.hazards.length > 0 ? createHazards(def.hazards, query, def.palette) : null;
   if (hazards) group.add(hazards.group);
 
-  // A fall into the sea should recycle the car at the water line, not 50 m below it.
-  const killY = ocean ? Math.max(min.y - 55, def.groundY + 2) : min.y - 55;
+  // A fall into the sea is caught by the water crash at the surface, so the
+  // safety net only has to sit below it.
+  const killY = ocean ? def.groundY - 12 : min.y - 55;
 
   return {
     def,
@@ -1252,6 +1258,7 @@ export function buildTrack(def: TrackDef): BuiltTrack {
     center,
     radius: radius + 30,
     hazards,
+    waterY: ocean ? def.groundY : null,
     surfaceSolidAt: (s: number) => (hazards ? hazards.solidAt(s) : true),
     update: (dt: number) => {
       water?.update(dt);

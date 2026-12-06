@@ -2,6 +2,11 @@ import * as THREE from 'three';
 
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
 
+function smoothstep(t: number): number {
+  const c = t < 0 ? 0 : t > 1 ? 1 : t;
+  return c * c * (3 - 2 * c);
+}
+
 /** Minimum height the camera keeps above the ground. */
 const GROUND_CLEARANCE = 1.4;
 /** How much air must exist between the sight line and the terrain. */
@@ -22,6 +27,8 @@ export interface CameraTarget {
   forwardSpeed?: number;
   /** Boost pad active — widens the lens and adds a little shake. */
   boosting?: boolean;
+  /** Inside a vertical loop — the rig locks onto the car instead of smoothing. */
+  looping?: boolean;
 }
 
 /** Analytic terrain sampler used to keep the chase camera out of the ground. */
@@ -48,6 +55,8 @@ export class CameraRig {
   private liftHold = 0;
   private time = 0;
   private boost = 0;
+  private trauma = 0;
+  private loopBlend = 0;
 
   /** True when nothing on the way from the look target to the eye blocks it. */
   private sightClear(ground: GroundProbe, lift: number, pull: number): boolean {
@@ -145,13 +154,21 @@ export class CameraRig {
       if (this.desired.y < floor) this.desired.y = floor;
     }
 
-    // On a wall run (surface up close to horizontal while the car still drives
-    // level) the roll is pulled further towards world up so the horizon — and
-    // the steering — stay readable. Vertical loops are excluded: there the
-    // camera should roll with the car, like a roller coaster.
-    const wallRun = this.up.y < 0.62 && Math.abs(this.forward.y) < 0.55;
-    const rollBlend = wallRun ? Math.min(0.72, 0.32 + (0.62 - this.up.y) * 0.9) : 0.32;
-    this.tmp.copy(this.up).lerp(WORLD_UP, rollBlend).normalize();
+    // Roll handling. On a wall run (the surface is close to horizontal while the
+    // car still drives level) the roll is pulled towards world up so the
+    // horizon — and the steering — stay readable. Inside a vertical loop the
+    // opposite is needed: the camera has to roll *with* the car, and any lag
+    // between the two twists the whole picture. `lock` eases in over a few
+    // frames from the track's own loop flag, so the entry and the exit are
+    // smooth, and a car that ends up inverted some other way still locks.
+    this.loopBlend += ((target.looping ? 1 : 0) - this.loopBlend) * (snap || !this.initialised ? 1 : 1 - Math.exp(-dt * 9));
+    const upY = this.up.y;
+    const lock = Math.max(this.loopBlend, smoothstep((0.36 - upY) / 0.5));
+    const wallRun = smoothstep((0.62 - upY) / 0.26) * (1 - smoothstep((Math.abs(this.forward.y) - 0.35) / 0.3));
+    const rollBlend = (0.32 + 0.4 * wallRun) * (1 - lock);
+    this.tmp.copy(this.up).lerp(WORLD_UP, rollBlend);
+    if (this.tmp.lengthSq() < 1e-6) this.tmp.copy(this.up);
+    this.tmp.normalize();
 
     if (snap || !this.initialised) {
       camera.position.copy(this.desired);
@@ -159,16 +176,21 @@ export class CameraRig {
       this.smoothUp.copy(this.tmp);
       this.initialised = true;
     } else {
-      const posLerp = 1 - Math.exp(-dt * 9);
-      const lookLerp = 1 - Math.exp(-dt * 12);
-      const upLerp = 1 - Math.exp(-dt * 6);
+      // In a loop the rig locks onto the car: the exponential smoothing would
+      // otherwise trail the fast rotation by metres and drag the eye through the
+      // road.
+      const posLerp = Math.max(1 - Math.exp(-dt * 9), lock);
+      const lookLerp = Math.max(1 - Math.exp(-dt * 12), lock);
+      const upLerp = Math.max(1 - Math.exp(-dt * 6), lock);
       // Carry the rig along with the car first, so the exponential smoothing
       // only has to absorb the residual instead of trailing by v / rate.
       camera.position.addScaledVector(this.forward, (target.forwardSpeed ?? 0) * dt);
       this.smoothLook.addScaledVector(this.forward, (target.forwardSpeed ?? 0) * dt);
       camera.position.lerp(this.desired, posLerp);
       this.smoothLook.lerp(this.look, lookLerp);
-      this.smoothUp.lerp(this.tmp, upLerp).normalize();
+      this.smoothUp.lerp(this.tmp, upLerp);
+      if (this.smoothUp.lengthSq() < 1e-6) this.smoothUp.copy(this.tmp);
+      this.smoothUp.normalize();
     }
 
     camera.up.copy(this.smoothUp);
@@ -186,6 +208,17 @@ export class CameraRig {
       camera.position.x += (Math.sin(t * 17.3) + Math.sin(t * 9.1 + 0.7) * 0.6) * rumble;
       camera.position.y += (Math.sin(t * 21.7 + 1.3) + Math.sin(t * 11.3 + 2.2) * 0.6) * rumble;
       camera.position.z += (Math.sin(t * 15.1 + 2.1) + Math.sin(t * 8.3 + 0.4) * 0.6) * rumble;
+    }
+
+    // Impact jolt from `kick()`: short, sharp and gone in about half a second.
+    this.trauma = Math.max(0, this.trauma - dt * 2.1);
+    const jolt = snap ? 0 : this.trauma * this.trauma;
+    if (jolt > 0.0005) {
+      const t = this.time;
+      camera.position.x += Math.sin(t * 61.3) * jolt * 0.2;
+      camera.position.y += Math.sin(t * 73.9 + 1.1) * jolt * 0.28;
+      camera.position.z += Math.sin(t * 67.1 + 2.3) * jolt * 0.2;
+      camera.rotateZ(Math.sin(t * 52.7 + 0.6) * jolt * 0.045);
     }
 
     const targetFov = 62 + speedFactor * 12 + this.boost * 7;
@@ -229,6 +262,14 @@ export class CameraRig {
     camera.updateProjectionMatrix();
   }
 
+  /**
+   * Adds a decaying jolt to the rig — touchdowns, obstacle hits and crashes.
+   * `strength` is 0..1 and stacks up to 1.
+   */
+  kick(strength: number) {
+    this.trauma = Math.min(1, this.trauma + Math.max(0, strength));
+  }
+
   reset() {
     this.initialised = false;
     this.lift = 0;
@@ -236,5 +277,7 @@ export class CameraRig {
     this.liftGoal = 0;
     this.pullGoal = 1;
     this.liftHold = 0;
+    this.trauma = 0;
+    this.loopBlend = 0;
   }
 }

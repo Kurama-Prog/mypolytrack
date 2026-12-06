@@ -134,6 +134,8 @@ export interface CenterlineSample {
   solid: boolean;
   boost: boolean;
   rails: boolean;
+  /** Part of a vertical loop — the camera has to roll with the car here. */
+  loop: boolean;
 }
 
 export interface LocalFrame {
@@ -147,6 +149,7 @@ export interface LocalFrame {
   solid: boolean;
   boost: boolean;
   rails: boolean;
+  loop: boolean;
 }
 
 export interface SurfaceHit extends LocalFrame {

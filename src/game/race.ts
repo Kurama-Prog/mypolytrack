@@ -8,6 +8,9 @@ import type { GhostRecord } from '../storage/storage';
 
 export type RacePhase = 'countdown' | 'racing' | 'finished';
 
+/** What the car hit when it left the circuit. */
+export type CrashKind = 'ground' | 'water';
+
 export interface RaceResult {
   time: number;
   splits: number[];
@@ -20,6 +23,8 @@ export interface RaceCallbacks {
   onCheckpoint?: (index: number, total: number, split: number) => void;
   onRespawn?: () => void;
   onHazard?: (kind: HazardKind) => void;
+  /** The car left the circuit and hit the terrain or the sea. */
+  onCrash?: (kind: CrashKind) => void;
   onFinish?: (result: RaceResult) => void;
 }
 
@@ -40,6 +45,8 @@ export class RaceSession {
   private countdownMark = COUNTDOWN_SECONDS;
   private recorder = new GhostRecorder();
   private hazardGrace = 0;
+  /** Hardest touchdown since the last render frame; see `takeImpact`. */
+  private impact = 0;
 
   constructor(
     readonly track: BuiltTrack,
@@ -60,6 +67,7 @@ export class RaceSession {
     this.countdownMark = COUNTDOWN_SECONDS;
     this.recorder = new GhostRecorder();
     this.hazardGrace = 0;
+    this.impact = 0;
     this.track.hazards?.reset();
     resetCar(this.car, this.track, START_S);
     this.callbacks.onCountdown?.(COUNTDOWN_SECONDS);
@@ -76,6 +84,9 @@ export class RaceSession {
     this.track.hazards?.advance(dt);
     stepCar(this.car, input, this.track, this.tuning.value, dt);
     this.recorder.record(this.time, this.car.pos, this.car.quat);
+    // A render frame can run several physics steps, so the one-shot flags have
+    // to be latched here instead of being read straight off the car.
+    if (this.car.landed) this.impact = Math.max(this.impact, this.car.impact);
 
     if (this.hazardGrace > 0) this.hazardGrace -= dt;
     if (this.track.hazards && this.hazardGrace <= 0) {
@@ -102,6 +113,23 @@ export class RaceSession {
     if (this.nextCheckpoint >= checkpoints.length && this.car.s >= this.track.totalLength - 3) {
       this.finish();
     }
+  }
+
+  /** Hardest touchdown since the last call, 0 when the car stayed on the road. */
+  takeImpact(): number {
+    const value = this.impact;
+    this.impact = 0;
+    return value;
+  }
+
+  /**
+   * The car left the circuit and hit the terrain or the sea: report it so the
+   * effects can play, then recycle it at the last checkpoint.
+   */
+  crash(kind: CrashKind) {
+    if (this.phase !== 'racing') return;
+    this.callbacks.onCrash?.(kind);
+    this.respawn();
   }
 
   private tickCountdown(dt: number) {

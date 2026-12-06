@@ -235,7 +235,8 @@ export class TrackQuery {
       curvature: a.curvature + (b.curvature - a.curvature) * t,
       solid: a.solid && b.solid,
       boost: a.boost || b.boost,
-      rails: a.rails || b.rails
+      rails: a.rails || b.rails,
+      loop: a.loop || b.loop
     };
   }
 
@@ -250,7 +251,8 @@ export class TrackQuery {
       curvature: sample.curvature,
       solid: sample.solid,
       boost: sample.boost,
-      rails: sample.rails
+      rails: sample.rails,
+      loop: sample.loop
     };
   }
 }

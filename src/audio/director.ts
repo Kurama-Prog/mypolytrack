@@ -115,6 +115,11 @@ export class AudioSystem {
     this.sfx.play('hazard');
   }
 
+  /** The car hit the terrain or the sea after leaving the circuit. */
+  crash(kind: 'ground' | 'water'): void {
+    this.sfx.play(kind === 'water' ? 'splash' : 'crash');
+  }
+
   finish(best: boolean): void {
     this.sfx.play('finish');
     if (best) window.setTimeout(() => this.sfx.play('best'), 380);

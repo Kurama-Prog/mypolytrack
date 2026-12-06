@@ -75,6 +75,8 @@ export class Game {
   private transitioning = false;
   private saveTimer = 0;
   private audioSaveTimer = 0;
+  /** Set by a crash so the respawn toast can say what actually happened. */
+  private crashToast: 'CRASH' | 'SPLASH' | null = null;
 
   private readonly tmpPos = new THREE.Vector3();
   private readonly tmpQuat = new THREE.Quaternion();
@@ -95,7 +97,8 @@ export class Game {
     speed: 0,
     airTime: 0,
     boosting: false,
-    landed: false
+    landed: false,
+    impact: 0
   };
 
   constructor(canvas: HTMLCanvasElement, uiHost: HTMLElement) {
@@ -302,12 +305,26 @@ export class Game {
         this.audio.checkpoint();
       },
       onRespawn: () => {
-        this.hud.toast('RESPAWN', 'bad');
+        this.hud.toast(this.crashToast ?? 'RESPAWN', 'bad');
+        this.crashToast = null;
         this.audio.respawn();
       },
       onHazard: () => {
         this.hud.toast('IMPACT', 'bad');
         this.audio.hazard();
+        // The car has not been recycled yet, so its position is still valid.
+        this.effects.obstacleHit(this.session?.car ?? this.viewCar);
+        this.cameraRig.kick(0.6);
+      },
+      onCrash: (kind) => {
+        const car = this.session?.car;
+        if (car) {
+          if (kind === 'water') this.effects.splash(car.pos, car.vel);
+          else this.effects.groundHit(car.pos, car.vel);
+        }
+        this.crashToast = kind === 'water' ? 'SPLASH' : 'CRASH';
+        this.cameraRig.kick(0.85);
+        this.audio.crash(kind);
       },
       onFinish: (result) => this.handleFinish(result)
     });
@@ -443,15 +460,28 @@ export class Game {
   /* ----------------------------------------------------------------- loop */
 
   private update(dt: number) {
-    if (this.state === 'race' && this.session) {
-      const car = this.session.car;
-      this.prevPos.copy(car.pos);
-      this.prevQuat.copy(car.quat);
-      this.session.update(dt, this.input.drive);
-      // A respawn or a reset teleports the car: never blend across that.
-      if (this.prevPos.distanceToSquared(car.pos) > TELEPORT_STEP * TELEPORT_STEP) {
-        this.snapInterpolation();
+    if (this.state !== 'race' || !this.session) return;
+
+    const car = this.session.car;
+    this.prevPos.copy(car.pos);
+    this.prevQuat.copy(car.quat);
+    this.session.update(dt, this.input.drive);
+
+    // Once the car has left the circuit the terrain or the sea ends the run:
+    // the effects play at the impact point and the car is recycled. Without
+    // this the car sinks through the ground until it reaches `killY`.
+    if (!car.grounded && this.session.phase === 'racing') {
+      const waterY = this.session.track.waterY;
+      if (waterY !== null) {
+        if (car.pos.y <= waterY + 0.3) this.session.crash('water');
+      } else if (this.groundProbe && car.pos.y <= this.groundProbe.heightAt(car.pos.x, car.pos.z) + 0.3) {
+        this.session.crash('ground');
       }
+    }
+
+    // A respawn or a reset teleports the car: never blend across that.
+    if (this.prevPos.distanceToSquared(car.pos) > TELEPORT_STEP * TELEPORT_STEP) {
+      this.snapInterpolation();
     }
   }
 
@@ -473,6 +503,14 @@ export class Game {
       this.syncViewCar(this.state === 'race' ? alpha : 1);
       const car = this.viewCar;
 
+      // Latched by the session, so a frame that ran several physics steps still
+      // sees the touchdown.
+      const impact = this.session.takeImpact();
+      if (impact > 0) {
+        this.effects.landing(car, impact);
+        this.cameraRig.kick(impact * 0.55);
+      }
+
       this.syncVisuals(dt, this.input.drive.steer);
       this.session.track.update(dt);
       this.cameraRig.follow(
@@ -482,7 +520,8 @@ export class Game {
           quaternion: car.quat,
           speed: car.speed,
           forwardSpeed: car.grounded ? car.v : car.speed,
-          boosting: car.boosting
+          boosting: car.boosting,
+          looping: this.session.track.query.frameAtS(car.s).loop
         },
         dt,
         false,
