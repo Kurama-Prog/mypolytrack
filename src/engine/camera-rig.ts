@@ -11,6 +11,8 @@ const MAX_LIFT = 5.5;
 const LIFT_STEP = 0.5;
 const SIGHT_SAMPLES = 10;
 const MIN_PULL = 0.7;
+/** Seconds a lower camera position must stay clear before the rig drops to it. */
+const LIFT_HOLD = 0.6;
 
 export interface CameraTarget {
   position: THREE.Vector3;
@@ -41,6 +43,9 @@ export class CameraRig {
   private initialised = false;
   private lift = 0;
   private pull = 1;
+  private liftGoal = 0;
+  private pullGoal = 1;
+  private liftHold = 0;
   private time = 0;
   private boost = 0;
 
@@ -86,32 +91,52 @@ export class CameraRig {
 
     // Find the smallest lift (and, as a last resort, pull-in) that keeps the
     // road ahead visible instead of leaving terrain between eye and tarmac.
-    let goalLift = 0;
-    let goalPull = 1;
+    // The goal is sticky: it climbs the moment the sight line is blocked, but
+    // only drops again after a lower position has stayed clear for a while, so
+    // rolling terrain cannot make the camera pump up and down.
     if (ground) {
-      let found = false;
-      for (let lift = 0; lift <= MAX_LIFT + 1e-4; lift += LIFT_STEP) {
-        if (this.sightClear(ground, lift, 1)) {
-          goalLift = lift;
-          found = true;
-          break;
-        }
-      }
-      if (!found) {
-        goalLift = MAX_LIFT;
-        goalPull = MIN_PULL;
-        for (let pull = 0.92; pull >= MIN_PULL - 1e-4; pull -= 0.06) {
-          if (this.sightClear(ground, MAX_LIFT, pull)) {
-            goalPull = pull;
+      if (!this.sightClear(ground, this.liftGoal, 1)) {
+        let found = false;
+        for (let lift = this.liftGoal + LIFT_STEP; lift <= MAX_LIFT + 1e-4; lift += LIFT_STEP) {
+          if (this.sightClear(ground, lift, 1)) {
+            this.liftGoal = lift;
+            found = true;
             break;
           }
         }
+        if (!found) {
+          this.liftGoal = MAX_LIFT;
+          this.pullGoal = MIN_PULL;
+          for (let pull = 0.92; pull >= MIN_PULL - 1e-4; pull -= 0.06) {
+            if (this.sightClear(ground, MAX_LIFT, pull)) {
+              this.pullGoal = pull;
+              break;
+            }
+          }
+        }
+        this.liftHold = 0;
+      } else {
+        this.pullGoal = 1;
+        const lower = this.liftGoal - LIFT_STEP;
+        if (lower >= 0 && this.sightClear(ground, lower, 1)) {
+          this.liftHold += dt;
+          if (this.liftHold >= LIFT_HOLD) {
+            this.liftGoal = lower;
+            this.liftHold = 0;
+          }
+        } else {
+          this.liftHold = 0;
+        }
       }
+    } else {
+      this.liftGoal = 0;
+      this.pullGoal = 1;
+      this.liftHold = 0;
     }
 
     const ease = snap || !this.initialised ? 1 : 1 - Math.exp(-dt * 8);
-    this.lift += (goalLift - this.lift) * ease;
-    this.pull += (goalPull - this.pull) * ease;
+    this.lift += (this.liftGoal - this.lift) * ease;
+    this.pull += (this.pullGoal - this.pull) * ease;
 
     if (this.pull < 0.999) this.desired.lerp(this.look, 1 - this.pull);
     this.desired.y += this.lift;
@@ -149,16 +174,18 @@ export class CameraRig {
     camera.up.copy(this.smoothUp);
     camera.lookAt(this.smoothLook);
 
-    // Speed shake: a low-amplitude rumble that grows with speed and kicks up
-    // while a boost pad is firing. Applied after the smoothing so it never
-    // feeds back into the rig state.
+    // Speed shake: a slow, low-amplitude rumble that grows with speed and kicks
+    // up while a boost pad is firing. Applied after the smoothing so it never
+    // feeds back into the rig state. The frequencies stay in the 1.5-3.5 Hz
+    // band — anything faster reads as vibration rather than as speed.
     this.time += dt;
     this.boost += ((target.boosting ? 1 : 0) - this.boost) * (snap ? 1 : 1 - Math.exp(-dt * 5));
-    const rumble = snap ? 0 : speedFactor * speedFactor * 0.035 + this.boost * 0.05;
+    const rumble = snap ? 0 : speedFactor * speedFactor * 0.01 + this.boost * 0.016;
     if (rumble > 0.0005) {
-      camera.position.x += Math.sin(this.time * 43.1) * rumble;
-      camera.position.y += Math.sin(this.time * 57.7 + 1.3) * rumble;
-      camera.position.z += Math.sin(this.time * 37.3 + 2.1) * rumble;
+      const t = this.time;
+      camera.position.x += (Math.sin(t * 17.3) + Math.sin(t * 9.1 + 0.7) * 0.6) * rumble;
+      camera.position.y += (Math.sin(t * 21.7 + 1.3) + Math.sin(t * 11.3 + 2.2) * 0.6) * rumble;
+      camera.position.z += (Math.sin(t * 15.1 + 2.1) + Math.sin(t * 8.3 + 0.4) * 0.6) * rumble;
     }
 
     const targetFov = 62 + speedFactor * 12 + this.boost * 7;
@@ -206,5 +233,8 @@ export class CameraRig {
     this.initialised = false;
     this.lift = 0;
     this.pull = 1;
+    this.liftGoal = 0;
+    this.pullGoal = 1;
+    this.liftHold = 0;
   }
 }

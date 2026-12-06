@@ -1,6 +1,11 @@
 /**
  * Fixed-timestep game loop. Physics always advances in 1/120 s slices so the
  * handling feels identical on 60 Hz and 144 Hz displays.
+ *
+ * `render` receives the fraction of a step that is still owed (0..1) so the
+ * caller can blend the previous and the current physics state. Without it a
+ * display whose refresh rate is not a multiple of 120 Hz shows a different
+ * number of steps per frame, which the eye reads as jitter.
  */
 export class GameLoop {
   private readonly step = 1 / 120;
@@ -11,7 +16,7 @@ export class GameLoop {
 
   constructor(
     private readonly update: (dt: number) => void,
-    private readonly render: (dt: number) => void
+    private readonly render: (dt: number, alpha: number) => void
   ) {}
 
   start() {
@@ -45,6 +50,6 @@ export class GameLoop {
     }
     if (steps === 8) this.accumulator = 0;
 
-    this.render(frame);
+    this.render(frame, this.accumulator / this.step);
   };
 }

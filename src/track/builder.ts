@@ -19,8 +19,15 @@ import { createWater, type WaterSurface } from '../gfx/water';
 import { sunDirection } from '../gfx/lighting';
 
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
-const SAMPLE_STEP = 1.25;
+const SAMPLE_STEP = 1;
 const DEFAULT_WIDTH = 15;
+/**
+ * Metres over which curvature, slope, bank and width blend across the seam
+ * between two pieces. Without it a straight→curve join, a ramp foot or a width
+ * change is a hard step inside a single sample, which reads as a kink in the
+ * tarmac and as a jolt in the car's heading.
+ */
+const SEAM_BLEND = 18;
 const PYLON_STEP = 52;
 const TOWER_STEP = 268;
 
@@ -168,6 +175,75 @@ function valueNoise(x: number, z: number): number {
    Centreline generation
    -------------------------------------------------------------------------- */
 
+/** One integration step of the drivable path, before the seam smoothing. */
+interface PathStep {
+  ds: number;
+  /** Yaw per metre in radians, positive = left. */
+  yawRate: number;
+  pitch: number;
+  bank: number;
+  halfWidth: number;
+  solid: boolean;
+  boost: boolean;
+  rails: boolean;
+}
+
+type SmoothKey = 'yawRate' | 'pitch' | 'bank' | 'halfWidth';
+
+/** Symmetric moving average with the ends clamped. */
+function boxFilter(steps: PathStep[], key: SmoothKey, radius: number) {
+  const n = steps.length;
+  if (n < 3 || radius < 1) return;
+  const src = new Array<number>(n);
+  for (let i = 0; i < n; i++) src[i] = steps[i][key];
+  const width = radius * 2 + 1;
+  for (let i = 0; i < n; i++) {
+    let sum = 0;
+    for (let k = i - radius; k <= i + radius; k++) {
+      sum += src[k < 0 ? 0 : k >= n ? n - 1 : k];
+    }
+    steps[i][key] = sum / width;
+  }
+}
+
+/**
+ * Blurs the per-step targets so every piece seam becomes a gradual transition.
+ * Two box passes approximate a gaussian, which keeps the total turn, rise and
+ * width of each piece while spreading the change over SEAM_BLEND metres.
+ */
+function smoothRun(steps: PathStep[]) {
+  const radius = Math.max(1, Math.round(SEAM_BLEND / SAMPLE_STEP / 2));
+  for (let pass = 0; pass < 2; pass++) {
+    boxFilter(steps, 'yawRate', radius);
+    boxFilter(steps, 'pitch', radius);
+    boxFilter(steps, 'bank', radius);
+    boxFilter(steps, 'halfWidth', radius);
+  }
+}
+
+/** Width is the one profile that can also be blended across loops. */
+function smoothHalfWidth(samples: CenterlineSample[]) {
+  const n = samples.length;
+  if (n < 3) return;
+  const radius = Math.max(1, Math.round(SEAM_BLEND / SAMPLE_STEP / 2));
+  const src = samples.map((sample) => sample.halfWidth);
+  const width = radius * 2 + 1;
+  for (let pass = 0; pass < 2; pass++) {
+    const prev = pass === 0 ? src : samples.map((sample) => sample.halfWidth);
+    for (let i = 0; i < n; i++) {
+      let sum = 0;
+      for (let k = i - radius; k <= i + radius; k++) {
+        sum += prev[k < 0 ? 0 : k >= n ? n - 1 : k];
+      }
+      samples[i].halfWidth = sum / width;
+    }
+  }
+}
+
+type Segment =
+  | { kind: 'path'; steps: PathStep[] }
+  | { kind: 'loop'; radius: number; drift: number; halfWidth: number; rails: boolean };
+
 export function buildCenterline(def: TrackDef): CenterlineSample[] {
   const samples: CenterlineSample[] = [];
   const pos = new THREE.Vector3(0, 0, 0);
@@ -175,6 +251,7 @@ export function buildCenterline(def: TrackDef): CenterlineSample[] {
   let s = 0;
 
   const tmpTan = new THREE.Vector3();
+  const tmpMid = new THREE.Vector3();
   const tmpRight = new THREE.Vector3();
   const tmpUp = new THREE.Vector3();
   const tmpForward = new THREE.Vector3();
@@ -217,12 +294,22 @@ export function buildCenterline(def: TrackDef): CenterlineSample[] {
     });
   };
 
+  // ---- pass 1: per-step targets, still piecewise constant ------------------
+  const segments: Segment[] = [];
+  let run: PathStep[] = [];
+  const flush = () => {
+    if (run.length > 0) {
+      segments.push({ kind: 'path', steps: run });
+      run = [];
+    }
+  };
+
   for (const piece of def.pieces) {
     const width = piece.width ?? DEFAULT_WIDTH;
-    halfWidth = width / 2;
-    solid = piece.kind !== 'gap';
-    boost = piece.boost === true;
-    rails = piece.rails === true;
+    const pieceHalfWidth = width / 2;
+    const pieceSolid = piece.kind !== 'gap';
+    const pieceBoost = piece.boost === true;
+    const pieceRails = piece.rails === true;
 
     switch (piece.kind) {
       case 'straight':
@@ -234,12 +321,16 @@ export function buildCenterline(def: TrackDef): CenterlineSample[] {
         const pitch = Math.atan(slope);
 
         for (let i = 0; i < steps; i++) {
-          heading(yaw, tmpForward);
-          tmpTan.copy(tmpForward).multiplyScalar(Math.cos(pitch)).addScaledVector(WORLD_UP, Math.sin(pitch)).normalize();
-          pos.addScaledVector(tmpTan, ds);
-          tmpRight.crossVectors(tmpTan, WORLD_UP).normalize();
-          tmpUp.crossVectors(tmpRight, tmpTan).normalize();
-          commit(tmpTan, tmpRight, tmpUp);
+          run.push({
+            ds,
+            yawRate: 0,
+            pitch,
+            bank: 0,
+            halfWidth: pieceHalfWidth,
+            solid: pieceSolid,
+            boost: pieceBoost,
+            rails: pieceRails
+          });
         }
         break;
       }
@@ -247,29 +338,26 @@ export function buildCenterline(def: TrackDef): CenterlineSample[] {
       case 'curve': {
         const steps = Math.max(3, Math.round(piece.length / SAMPLE_STEP));
         const ds = piece.length / steps;
-        const dYaw = piece.angle / steps;
+        const yawRate = piece.angle / piece.length;
         const pitch = Math.atan(piece.slope ?? 0);
         const bank = Math.sign(piece.angle) * (piece.bank ?? 0);
-        // Ease the bank in and out so a wall-style corner does not twist the
-        // road surface by 70° between two samples.
+        // An authored bankRamp still shapes the target; the seam smoothing below
+        // then widens it into a proper spiral.
         const ramp = Math.min(piece.bankRamp ?? 0, piece.length / 2);
 
         for (let i = 0; i < steps; i++) {
-          yaw += dYaw * 0.5;
-          heading(yaw, tmpForward);
-          tmpTan.copy(tmpForward).multiplyScalar(Math.cos(pitch)).addScaledVector(WORLD_UP, Math.sin(pitch)).normalize();
-          pos.addScaledVector(tmpTan, ds);
-          yaw += dYaw * 0.5;
-
-          tmpRight.crossVectors(tmpTan, WORLD_UP).normalize();
-          tmpUp.crossVectors(tmpRight, tmpTan).normalize();
-          if (bank !== 0) {
-            const along = i * ds;
-            const ease = ramp > 0 ? Math.min(smoothstep(along / ramp), smoothstep((piece.length - along) / ramp)) : 1;
-            tmpRight.applyAxisAngle(tmpTan, -bank * ease);
-            tmpUp.crossVectors(tmpRight, tmpTan).normalize();
-          }
-          commit(tmpTan, tmpRight, tmpUp);
+          const along = i * ds;
+          const ease = ramp > 0 ? Math.min(smoothstep(along / ramp), smoothstep((piece.length - along) / ramp)) : 1;
+          run.push({
+            ds,
+            yawRate,
+            pitch,
+            bank: bank * ease,
+            halfWidth: pieceHalfWidth,
+            solid: pieceSolid,
+            boost: pieceBoost,
+            rails: pieceRails
+          });
         }
         break;
       }
@@ -278,64 +366,143 @@ export function buildCenterline(def: TrackDef): CenterlineSample[] {
         const steps = Math.max(2, Math.round(piece.length / SAMPLE_STEP));
         const ds = piece.length / steps;
         for (let i = 0; i < steps; i++) {
-          heading(yaw, tmpForward);
-          pos.addScaledVector(tmpForward, ds);
-          tmpTan.copy(tmpForward);
-          tmpRight.crossVectors(tmpTan, WORLD_UP).normalize();
-          tmpUp.crossVectors(tmpRight, tmpTan).normalize();
-          commit(tmpTan, tmpRight, tmpUp);
+          run.push({
+            ds,
+            yawRate: 0,
+            pitch: 0,
+            bank: 0,
+            halfWidth: pieceHalfWidth,
+            solid: false,
+            boost: pieceBoost,
+            rails: pieceRails
+          });
         }
         break;
       }
 
       case 'loop': {
-        const radius = Math.max(6, piece.radius);
-        const drift = piece.drift ?? 7;
-        const steps = Math.max(28, Math.round((Math.PI * 2 * radius) / SAMPLE_STEP));
-        const dTheta = (Math.PI * 2) / steps;
-        const e1 = heading(yaw, new THREE.Vector3());
-        const origin = pos.clone();
-        const spin = drift / (Math.PI * 2);
-
-        for (let i = 1; i <= steps; i++) {
-          const th = dTheta * i;
-          const p = new THREE.Vector3()
-            .copy(origin)
-            .addScaledVector(e1, drift * (th / (Math.PI * 2)) + radius * Math.sin(th))
-            .addScaledVector(WORLD_UP, radius * (1 - Math.cos(th)));
-
-          const t = new THREE.Vector3()
-            .copy(e1)
-            .multiplyScalar(radius * Math.cos(th) + spin)
-            .addScaledVector(WORLD_UP, radius * Math.sin(th))
-            .normalize();
-          const u = new THREE.Vector3()
-            .copy(e1)
-            .multiplyScalar(-Math.sin(th))
-            .addScaledVector(WORLD_UP, Math.cos(th))
-            .normalize();
-          const r = new THREE.Vector3().crossVectors(t, u).normalize();
-
-          const dist = p.distanceTo(pos);
-          s += dist;
-          pos.copy(p);
-          samples.push({
-            pos: pos.clone(),
-            tangent: t,
-            right: r,
-            up: u,
-            halfWidth,
-            s,
-            curvature: 0,
-            solid: true,
-            boost: false,
-            rails
-          });
-        }
+        flush();
+        segments.push({
+          kind: 'loop',
+          radius: Math.max(6, piece.radius),
+          drift: piece.drift ?? 7,
+          halfWidth: pieceHalfWidth,
+          rails: pieceRails
+        });
         break;
       }
     }
   }
+  flush();
+
+  // ---- pass 2: smooth the seams, then integrate ----------------------------
+  let seeded = false;
+  for (const segment of segments) {
+    if (segment.kind === 'loop') {
+      const radius = segment.radius;
+      const drift = segment.drift;
+      const steps = Math.max(28, Math.round((Math.PI * 2 * radius) / SAMPLE_STEP));
+      const dTheta = (Math.PI * 2) / steps;
+      const e1 = heading(yaw, new THREE.Vector3());
+      const origin = pos.clone();
+      const spin = drift / (Math.PI * 2);
+
+      halfWidth = segment.halfWidth;
+      rails = segment.rails;
+      solid = true;
+      boost = false;
+
+      for (let i = 1; i <= steps; i++) {
+        const th = dTheta * i;
+        const p = new THREE.Vector3()
+          .copy(origin)
+          .addScaledVector(e1, drift * (th / (Math.PI * 2)) + radius * Math.sin(th))
+          .addScaledVector(WORLD_UP, radius * (1 - Math.cos(th)));
+
+        const t = new THREE.Vector3()
+          .copy(e1)
+          .multiplyScalar(radius * Math.cos(th) + spin)
+          .addScaledVector(WORLD_UP, radius * Math.sin(th))
+          .normalize();
+        const u = new THREE.Vector3()
+          .copy(e1)
+          .multiplyScalar(-Math.sin(th))
+          .addScaledVector(WORLD_UP, Math.cos(th))
+          .normalize();
+        const r = new THREE.Vector3().crossVectors(t, u).normalize();
+
+        const dist = p.distanceTo(pos);
+        s += dist;
+        pos.copy(p);
+        samples.push({
+          pos: pos.clone(),
+          tangent: t,
+          right: r,
+          up: u,
+          halfWidth,
+          s,
+          curvature: 0,
+          solid: true,
+          boost: false,
+          rails
+        });
+      }
+      continue;
+    }
+
+    smoothRun(segment.steps);
+
+    if (!seeded) {
+      // The seed frame was pushed flat; give it the pitch the first step really
+      // uses so the interpolated curve has no kink at s = 0.
+      seeded = true;
+      const pitch = segment.steps[0].pitch;
+      const seed = samples[0];
+      seed.tangent.copy(heading(0, tmpForward)).multiplyScalar(Math.cos(pitch)).addScaledVector(WORLD_UP, Math.sin(pitch)).normalize();
+      seed.right.crossVectors(seed.tangent, WORLD_UP).normalize();
+      seed.up.crossVectors(seed.right, seed.tangent).normalize();
+    }
+
+    let prevPitch = segment.steps[0].pitch;
+    for (const step of segment.steps) {
+      // The position advances along the heading at the middle of the step, so a
+      // constant yaw rate traces an arc rather than a polygon. The pitch uses
+      // the trapezoid rule for the same reason: the chord of a step then has the
+      // mean slope of its two end tangents, which is exactly what a spline
+      // through the samples expects. Advancing at the step's own pitch instead
+      // leaves the chord steeper than both tangents and the interpolated curve
+      // ripples once per sample.
+      const pitchMid = (prevPitch + step.pitch) * 0.5;
+      prevPitch = step.pitch;
+
+      yaw += step.yawRate * step.ds * 0.5;
+      heading(yaw, tmpForward);
+      tmpMid.copy(tmpForward).multiplyScalar(Math.cos(pitchMid)).addScaledVector(WORLD_UP, Math.sin(pitchMid)).normalize();
+      pos.addScaledVector(tmpMid, step.ds);
+      yaw += step.yawRate * step.ds * 0.5;
+
+      // The stored tangent has to be the one at the sample itself. Reusing the
+      // mid-step heading would leave every tangent half a step ahead of its
+      // position, which makes any spline through the samples ripple.
+      heading(yaw, tmpForward);
+      tmpTan.copy(tmpForward).multiplyScalar(Math.cos(step.pitch)).addScaledVector(WORLD_UP, Math.sin(step.pitch)).normalize();
+
+      tmpRight.crossVectors(tmpTan, WORLD_UP).normalize();
+      tmpUp.crossVectors(tmpRight, tmpTan).normalize();
+      if (step.bank !== 0) {
+        tmpRight.applyAxisAngle(tmpTan, -step.bank);
+        tmpUp.crossVectors(tmpRight, tmpTan).normalize();
+      }
+
+      halfWidth = step.halfWidth;
+      solid = step.solid;
+      boost = step.boost;
+      rails = step.rails;
+      commit(tmpTan, tmpRight, tmpUp);
+    }
+  }
+
+  smoothHalfWidth(samples);
 
   return samples;
 }

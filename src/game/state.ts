@@ -10,6 +10,7 @@ import { makeGroundProbe } from '../track/scenery';
 import { createCarModel } from './car-model';
 import { CarEffects } from './effects';
 import { RaceSession, type RaceResult } from './race';
+import type { CarState } from '../physics/car';
 import { GhostPlayer } from './ghost';
 import {
   bestTime,
@@ -31,6 +32,13 @@ import { TouchControls } from '../ui/touch-controls';
 import { AudioStore, AudioSystem, loadAudioSettings, saveAudioSettings } from '../audio';
 
 type GameState = 'boot' | 'menu' | 'loading' | 'race' | 'paused' | 'results';
+
+/**
+ * A step longer than this means the car was teleported (respawn, reset), so the
+ * render interpolation must snap instead of blending across the jump. The
+ * fastest legitimate step is about 0.6 m at 120 Hz.
+ */
+const TELEPORT_STEP = 2.5;
 
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 const wait = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
@@ -70,6 +78,25 @@ export class Game {
 
   private readonly tmpPos = new THREE.Vector3();
   private readonly tmpQuat = new THREE.Quaternion();
+
+  /** Physics state at the start of the last step, for render interpolation. */
+  private readonly prevPos = new THREE.Vector3();
+  private readonly prevQuat = new THREE.Quaternion();
+  /** Physics state blended to the display time — everything visual reads this. */
+  private readonly viewCar: CarState = {
+    grounded: true,
+    s: 0,
+    n: 0,
+    psi: 0,
+    v: 0,
+    pos: new THREE.Vector3(),
+    vel: new THREE.Vector3(),
+    quat: new THREE.Quaternion(),
+    speed: 0,
+    airTime: 0,
+    boosting: false,
+    landed: false
+  };
 
   constructor(canvas: HTMLCanvasElement, uiHost: HTMLElement) {
     this.renderer = new SceneRenderer(canvas, QUALITY[loadQuality()]);
@@ -134,7 +161,7 @@ export class Game {
 
     this.loop = new GameLoop(
       (dt) => this.update(dt),
-      (dt) => this.render(dt)
+      (dt, alpha) => this.render(dt, alpha)
     );
     this.loop.start();
 
@@ -299,14 +326,16 @@ export class Game {
     this.hud.clearCenter();
 
     this.carModel.group.visible = true;
+    this.snapInterpolation();
+    this.syncViewCar(1);
     this.syncVisuals(0, 0);
 
     this.cameraRig.reset();
     this.cameraRig.follow(
       this.renderer.camera,
       {
-        position: this.session.car.pos,
-        quaternion: this.session.car.quat,
+        position: this.viewCar.pos,
+        quaternion: this.viewCar.quat,
         speed: 0
       },
       0,
@@ -415,11 +444,18 @@ export class Game {
 
   private update(dt: number) {
     if (this.state === 'race' && this.session) {
+      const car = this.session.car;
+      this.prevPos.copy(car.pos);
+      this.prevQuat.copy(car.quat);
       this.session.update(dt, this.input.drive);
+      // A respawn or a reset teleports the car: never blend across that.
+      if (this.prevPos.distanceToSquared(car.pos) > TELEPORT_STEP * TELEPORT_STEP) {
+        this.snapInterpolation();
+      }
     }
   }
 
-  private render(dt: number) {
+  private render(dt: number, alpha: number) {
     if (this.state === 'menu' || this.state === 'boot' || this.state === 'loading') {
       const track = this.tracks.get(this.trackIndex);
       if (track) {
@@ -432,16 +468,21 @@ export class Game {
         this.renderer.setFrame(hero, 0, false);
       }
     } else if (this.session) {
+      // Physics only advances while racing; anywhere else the two states are
+      // identical, so blending would just add noise.
+      this.syncViewCar(this.state === 'race' ? alpha : 1);
+      const car = this.viewCar;
+
       this.syncVisuals(dt, this.input.drive.steer);
       this.session.track.update(dt);
       this.cameraRig.follow(
         this.renderer.camera,
         {
-          position: this.session.car.pos,
-          quaternion: this.session.car.quat,
-          speed: this.session.car.speed,
-          forwardSpeed: this.session.car.grounded ? this.session.car.v : this.session.car.speed,
-          boosting: this.session.car.boosting
+          position: car.pos,
+          quaternion: car.quat,
+          speed: car.speed,
+          forwardSpeed: car.grounded ? car.v : car.speed,
+          boosting: car.boosting
         },
         dt,
         false,
@@ -449,37 +490,33 @@ export class Game {
       );
       this.effects.update(
         this.state === 'race' ? dt : 0,
-        this.session.car,
+        car,
         this.input.drive,
         this.renderer.camera,
         this.renderer.pixelHeight
       );
       this.updateGhost();
       this.audio.updateCar({
-        speed: this.session.car.speed,
+        speed: car.speed,
         throttle: this.input.drive.throttle,
         brake: this.input.drive.brake,
-        boost: this.session.car.boosting,
-        grounded: this.session.car.grounded,
-        airTime: this.session.car.airTime
+        boost: car.boosting,
+        grounded: car.grounded,
+        airTime: car.airTime
       });
 
       if (this.state === 'race') {
         this.hud.setTime(this.session.time);
-        this.hud.setSpeed(this.session.car.speed);
-        this.hud.setBoost(this.session.car.boosting);
+        this.hud.setSpeed(car.speed);
+        this.hud.setBoost(car.boosting);
         this.hud.setProgress(
-          this.session.car.s / this.session.track.totalLength,
+          car.s / this.session.track.totalLength,
           this.session.nextCheckpoint,
           this.session.track.checkpoints.length
         );
       }
 
-      this.renderer.setFrame(
-        this.session.car.pos,
-        Math.min(1, this.session.car.speed / 56),
-        this.session.car.boosting
-      );
+      this.renderer.setFrame(car.pos, Math.min(1, car.speed / 56), car.boosting);
     }
 
     this.renderer.render(dt);
@@ -490,9 +527,35 @@ export class Game {
     return track.samples[index].pos;
   }
 
-  private syncVisuals(dt: number, steer: number) {
+  /** Blends the last two physics states into the state the display shows. */
+  private syncViewCar(alpha: number) {
     if (!this.session) return;
     const car = this.session.car;
+    const view = this.viewCar;
+    view.grounded = car.grounded;
+    view.s = car.s;
+    view.n = car.n;
+    view.psi = car.psi;
+    view.v = car.v;
+    view.speed = car.speed;
+    view.airTime = car.airTime;
+    view.boosting = car.boosting;
+    view.landed = car.landed;
+    view.vel.copy(car.vel);
+    view.pos.lerpVectors(this.prevPos, car.pos, alpha);
+    view.quat.slerpQuaternions(this.prevQuat, car.quat, alpha);
+  }
+
+  /** Call after anything that moves the car outside of a physics step. */
+  private snapInterpolation() {
+    if (!this.session) return;
+    this.prevPos.copy(this.session.car.pos);
+    this.prevQuat.copy(this.session.car.quat);
+  }
+
+  private syncVisuals(dt: number, steer: number) {
+    if (!this.session) return;
+    const car = this.viewCar;
     this.carModel.group.position.copy(car.pos);
     this.carModel.group.quaternion.copy(car.quat);
     this.carModel.setBoost(car.boosting);
